@@ -2,6 +2,7 @@ import re
 import logging
 from typing import List, Dict, Any, Optional
 from bs4 import BeautifulSoup
+from .eaip_html import parse_eaip_html
 from .aip_base import AIPParser
 from .procedure_factory import ProcedureParserFactory
 
@@ -25,11 +26,7 @@ class EGCAIPParser(AIPParser):
         Returns:
             List of dictionaries containing parsed data
         """
-        # Convert bytes to string
-        html_content = html_data.decode('utf-8', errors='ignore')
-        
-        # Parse HTML with BeautifulSoup
-        soup = BeautifulSoup(html_content, 'html.parser')
+        soup = parse_eaip_html(html_data)
         
         # Map section numbers to section names for AIP data
         section_mapping = {
@@ -60,11 +57,7 @@ class EGCAIPParser(AIPParser):
         Returns:
             List of dictionaries containing procedure data
         """
-        # Convert bytes to string
-        html_content = html_data.decode('utf-8', errors='ignore')
-        
-        # Parse HTML with BeautifulSoup
-        soup = BeautifulSoup(html_content, 'html.parser')
+        soup = parse_eaip_html(html_data)
         
         # Map section numbers to section names for procedures
         section_mapping = {

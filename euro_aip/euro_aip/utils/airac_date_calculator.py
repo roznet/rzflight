@@ -222,10 +222,13 @@ class AIRACDateCalculator:
     def get_current_airac_date(self, from_date: Optional[Union[str, datetime]] = None) -> str:
         """
         Get the current effective AIRAC date (the most recent AIRAC date not in the future).
-        
+
+        On an AIRAC date itself, that date is the current cycle (it becomes effective
+        that day), unlike previous_airac_date() which is strictly before.
+
         Args:
             from_date: Date to calculate from (defaults to today). Can be string (YYYY-MM-DD) or datetime
-            
+
         Returns:
             Current effective AIRAC date in YYYY-MM-DD format
         """
@@ -233,9 +236,12 @@ class AIRACDateCalculator:
             from_date = datetime.now()
         elif isinstance(from_date, str):
             from_date = self._parse_date(from_date)
-            
-        # Get the previous AIRAC date (current effective one)
-        return self.previous_airac_date(from_date)
+
+        # Floor division handles dates before the reference as well
+        days_diff = (from_date.date() - self.reference_date.date()).days
+        cycles = days_diff // self.AIRAC_CYCLE_DAYS
+        current = self.reference_date + timedelta(days=cycles * self.AIRAC_CYCLE_DAYS)
+        return current.strftime('%Y-%m-%d')
     
     def get_reference_date(self) -> str:
         """Get the reference AIRAC date used for calculations."""

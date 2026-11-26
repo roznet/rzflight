@@ -2,6 +2,7 @@ from typing import List, Dict, Any, Optional
 import re
 import logging
 from bs4 import BeautifulSoup
+from .eaip_html import parse_eaip_html
 from .aip_default import DefaultAIPParser
 from .aip_base import AIPParser
 from .procedure_factory import ProcedureParserFactory
@@ -61,8 +62,7 @@ class LFCHTMLParser(AIPParser):
 
         Focuses on AD 2 sections 2..5 mapped to admin/operational/handling/passenger.
         """
-        html_content = html_data.decode('utf-8', errors='ignore')
-        soup = BeautifulSoup(html_content, 'html.parser')
+        soup = parse_eaip_html(html_data)
 
         section_mapping = {
             '2': 'admin',
@@ -219,8 +219,7 @@ class LFCHTMLParser(AIPParser):
         Strategy: find links to procedure PDFs in the Cartes section for the ICAO
         and parse their link text via the LFC procedure parser.
         """
-        html_content = html_data.decode('utf-8', errors='ignore')
-        soup = BeautifulSoup(html_content, 'html.parser')
+        soup = parse_eaip_html(html_data)
 
         parser = ProcedureParserFactory.get_parser('LFC')
         results: List[Dict[str, Any]] = []

@@ -143,13 +143,20 @@ class TestAIRACDateCalculator:
     
     def test_get_current_airac_date(self):
         """Test getting current effective AIRAC date."""
-        # Test from reference date
-        current = self.calculator.get_current_airac_date('2025-10-02')
-        assert current == '2025-09-04'  # Previous AIRAC
-        
-        # Test from a date after reference
-        current = self.calculator.get_current_airac_date('2025-10-15')
-        assert current == '2025-10-02'  # Reference date is current
+        # On an AIRAC date, that cycle is effective that day
+        assert self.calculator.get_current_airac_date('2025-10-02') == '2025-10-02'
+        assert self.calculator.get_current_airac_date('2026-11-26') == '2026-11-26'
+
+        # Between cycles, the most recent one applies
+        assert self.calculator.get_current_airac_date('2025-10-15') == '2025-10-02'
+        assert self.calculator.get_current_airac_date('2026-11-25') == '2026-10-29'
+
+        # Dates before the reference
+        assert self.calculator.get_current_airac_date('2025-09-04') == '2025-09-04'
+        assert self.calculator.get_current_airac_date('2025-09-30') == '2025-09-04'
+
+        # Time of day is ignored on an AIRAC date
+        assert self.calculator.get_current_airac_date(datetime(2026, 11, 26, 7, 30)) == '2026-11-26'
     
     def test_convenience_functions(self):
         """Test convenience functions."""
