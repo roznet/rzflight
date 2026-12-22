@@ -99,6 +99,12 @@ source = AvWxSource()
 reports = source.fetch_weather(["EGLL", "LFPG"])  # METARs + TAFs
 ```
 
+**AWC cuts an answer at 400 reports, not 400 stations**, with a normal 200 and no marker (measured 2026-12-22, raw and json). At 3 h a station has about 6 METARs, so one request of 400 stations lost most of the history and some whole stations. Hence:
+
+- METARs are batched by expected *reports*: `METAR_TARGET_REPORTS / (hours × METARS_PER_HOUR)` stations, i.e. 50 at 3 h, 150 at 1 h, 6 at 24 h. The target is 300, not 400, to leave room for SPECIs. TAFs (one per station) stay at `BATCH_SIZE` = 400 stations.
+- The estimate only saves requests; correctness comes from the split: an answer with ≥ 400 reports is dropped and each half of the batch fetched again. A single station at the cap is kept, with a warning.
+- Cost: requests grow with stations × hours and run one after the other. 400 stations at 3 h is 8 METAR requests instead of 1. A request that fails after its retries loses only its own batch, but the caller cannot tell: it is logged, not raised, and those stations look like non-reporting ones. More requests make such a *partial* loss more likely than with one big request (seen once live: 2 of 8 batches lost to timeouts/502s).
+
 ### OgimetSource (Historical)
 ```python
 from datetime import date

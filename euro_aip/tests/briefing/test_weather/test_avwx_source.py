@@ -503,9 +503,9 @@ class TestBatching:
         session = make_session("")
         source = AvWxSource(session=session)
 
-        # 500 ICAOs should split into 2 batches (400 + 100)
+        # 500 ICAOs should split into 2 TAF batches (400 + 100)
         icaos = synthetic_icaos(500)
-        source.fetch_metars(icaos)
+        source.fetch_tafs(icaos)
 
         assert session.get.call_count == 2
 
@@ -514,7 +514,7 @@ class TestBatching:
         source = AvWxSource(session=session)
 
         icaos = synthetic_icaos(400)
-        source.fetch_metars(icaos)
+        source.fetch_tafs(icaos)
 
         assert session.get.call_count == 1
 
@@ -526,9 +526,106 @@ class TestBatching:
 
         # Mix of valid ICAOs and route waypoints that must be filtered out.
         ids = ["EGTF", "LSGS", "OCK", "5117N00009E", "RINTI", "DJL"]
-        batches = list(source._batches(ids))
+        batches = list(source._batches(ids, 400))
 
         assert batches == [["EGTF", "LSGS"]]
+
+
+class TestMetarReportCap:
+    """AWC cuts a METAR answer at 400 reports, whatever the station count (#40)."""
+
+    CAP = 400
+
+    def _session(self, per_station):
+        """A fake AWC giving ``per_station`` METARs per id (an int, or a dict by
+        id), cut at CAP."""
+        def get(url, params=None, timeout=None):
+            ids = params["ids"].split(",")
+            lines = []
+            for icao in ids:
+                n = per_station if isinstance(per_station, int) else per_station.get(icao, 1)
+                lines += [
+                    f"METAR {icao} 21{i // 60 % 24:02d}{i % 60:02d}Z 27010KT 9999 SCT030 15/08 Q1020"
+                    for i in range(n)
+                ]
+            return MockResponse("\n".join(lines[:self.CAP]))
+
+        session = MagicMock()
+        session.headers = {}
+        session.get.side_effect = get
+        return session
+
+    @staticmethod
+    def _batch_sizes(session):
+        return [len(c.kwargs["params"]["ids"].split(",")) for c in session.get.call_args_list]
+
+    @staticmethod
+    def _raws(reports):
+        return [r.raw_text for r in reports]
+
+    def test_large_list_returns_every_report(self):
+        session = self._session(6)
+        icaos = synthetic_icaos(400)
+        reports = AvWxSource(session=session).fetch_metars(icaos)
+
+        assert len(reports) == 2400
+        assert len(set(self._raws(reports))) == 2400
+        assert {r.icao for r in reports} == set(icaos)
+        assert self._batch_sizes(session) == [50] * 8
+
+    def test_cut_answer_is_split_without_duplicates(self):
+        session = self._session(12)  # twice the expected rate: 600 for 50 stations
+        reports = AvWxSource(session=session).fetch_metars(synthetic_icaos(50))
+
+        assert self._batch_sizes(session) == [50, 25, 25]
+        assert len(reports) == len(set(self._raws(reports))) == 600
+
+    def test_answer_of_exactly_the_cap_is_split(self):
+        session = self._session(8)
+        reports = AvWxSource(session=session).fetch_metars(synthetic_icaos(50))
+
+        assert self._batch_sizes(session) == [50, 25, 25]
+        assert len(reports) == 400
+
+    def test_single_station_at_the_cap_is_kept_with_a_warning(self, caplog):
+        session = self._session({"EGLL": 500})
+        with caplog.at_level("WARNING"):
+            reports = AvWxSource(session=session).fetch_metars(["EGLL", "LFPG"], hours=200)
+
+        assert sum(r.icao == "EGLL" for r in reports) == self.CAP
+        assert sum(r.icao == "LFPG" for r in reports) == 1
+        assert "EGLL" in caplog.text and "cap" in caplog.text
+
+    def test_failed_half_loses_only_that_half(self):
+        icaos = synthetic_icaos(50)
+        session = self._session(12)
+        ok = session.get.side_effect
+
+        def get(url, params=None, timeout=None):
+            if params["ids"].startswith(icaos[25]):
+                raise Timeout("read timed out")
+            return ok(url, params=params, timeout=timeout)
+
+        session.get.side_effect = get
+        reports = AvWxSource(session=session, retry_backoff=0).fetch_metars(icaos)
+        assert {r.icao for r in reports} == set(icaos[:25])
+
+    @pytest.mark.parametrize("hours,size", [
+        (0, 300), (0.5, 300), (1, 150), (3, 50), (6, 25), (24, 6), (1000, 1),
+    ])
+    def test_batch_size_follows_hours(self, hours, size):
+        assert AvWxSource(session=self._session(1))._metar_batch_size(hours) == size
+
+    def test_small_request_is_one_call(self):
+        session = self._session(6)
+        assert len(AvWxSource(session=session).fetch_metars(["EGLL", "LFPG", "EDDF"])) == 18
+        assert session.get.call_count == 1
+
+    def test_repeated_code_across_batches_fetched_once(self):
+        session = self._session(6)
+        icaos = synthetic_icaos(60)
+        reports = AvWxSource(session=session).fetch_metars(icaos + [icaos[0].lower()])
+        assert len(reports) == 360
 
 
 class TestFetchWeather:
