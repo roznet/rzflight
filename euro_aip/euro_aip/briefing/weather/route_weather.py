@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, TYPE_CHECKING, Union
 
 from euro_aip.briefing.weather.collection import WeatherCollection
-from euro_aip.briefing.weather.models import WeatherReport, WeatherType
+from euro_aip.briefing.weather.models import WeatherFetch, WeatherReport, WeatherType
 from euro_aip.models.navpoint import NavPoint
 
 if TYPE_CHECKING:
@@ -80,11 +80,18 @@ class RouteWeatherResult:
         route_icaos: ICAO codes defining the route.
         corridor_nm: Corridor width in nautical miles.
         airports: All airports found along the route, sorted by enroute distance.
+        metar_failed: Airports (current ident) whose METAR request failed: their
+            METARs may be missing, rather than not issued. Empty when all were
+            answered; None when the source does not say (it only has
+            ``fetch_weather``).
+        taf_failed: The same for TAFs.
     """
 
     route_icaos: List[str]
     corridor_nm: float
     airports: List[RouteAirportWeather] = field(default_factory=list)
+    metar_failed: Optional[List[str]] = None
+    taf_failed: Optional[List[str]] = None
 
     @property
     def airports_with_weather(self) -> List[RouteAirportWeather]:
@@ -154,7 +161,9 @@ class RouteWeatherService:
             metar_hours: Hours of METAR history to fetch.
 
         Returns:
-            RouteWeatherResult with airports sorted by enroute distance.
+            RouteWeatherResult with airports sorted by enroute distance. With a
+            source that has ``fetch_weather_result`` (AvWxSource), it also names
+            the airports whose request failed (``metar_failed``, ``taf_failed``).
         """
         route_names = [route_point_name(p) for p in route_icaos]
 
@@ -208,7 +217,20 @@ class RouteWeatherService:
         # 3. Fetch weather for all airports
         all_icaos = list(airport_infos.keys()) + list(aliases.keys())
         source = self._get_source()
-        reports = source.fetch_weather(all_icaos, metar_hours=metar_hours)
+        metar_failed = taf_failed = None
+        fetch_result = getattr(source, "fetch_weather_result", None)
+        fetched = fetch_result(all_icaos, metar_hours=metar_hours) if callable(fetch_result) else None
+        if isinstance(fetched, WeatherFetch):
+            reports = fetched.reports
+            # Under either code: the reports may be issued under the one that failed.
+            metar_failed, taf_failed = (
+                list(dict.fromkeys(aliases.get(i, i) for i in failed))
+                for failed in (fetched.metar_failed, fetched.taf_failed)
+            )
+        else:
+            # A source with only fetch_weather (or a stub answering anything):
+            # its outcome is unknown.
+            reports = source.fetch_weather(all_icaos, metar_hours=metar_hours)
 
         # 4. Distribute reports to airports by ICAO
         for report in reports:
@@ -229,6 +251,8 @@ class RouteWeatherService:
             route_icaos=route_names,
             corridor_nm=corridor_nm,
             airports=airports_sorted,
+            metar_failed=metar_failed,
+            taf_failed=taf_failed,
         )
 
     def fetch_airports_weather(

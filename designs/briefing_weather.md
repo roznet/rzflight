@@ -103,7 +103,9 @@ reports = source.fetch_weather(["EGLL", "LFPG"])  # METARs + TAFs
 
 - METARs are batched by expected *reports*: `METAR_TARGET_REPORTS / (hours × METARS_PER_HOUR)` stations, i.e. 50 at 3 h, 150 at 1 h, 6 at 24 h. The target is 300, not 400, to leave room for SPECIs. TAFs (one per station) stay at `BATCH_SIZE` = 400 stations.
 - The estimate only saves requests; correctness comes from the split: an answer with ≥ 400 reports is dropped and each half of the batch fetched again. A single station at the cap is kept, with a warning.
-- Cost: requests grow with stations × hours and run one after the other. 400 stations at 3 h is 8 METAR requests instead of 1. A request that fails after its retries loses only its own batch, but the caller cannot tell: it is logged, not raised, and those stations look like non-reporting ones. More requests make such a *partial* loss more likely than with one big request (seen once live: 2 of 8 batches lost to timeouts/502s).
+- Cost: requests grow with stations × hours and run one after the other. 400 stations at 3 h is 8 METAR requests instead of 1. A request that fails after its retries loses only its own batch (logged, not raised). More requests make such a *partial* loss more likely than with one big request (seen once live: 2 of 8 batches lost to timeouts/502s).
+
+**Fetch status (`fetch_weather_result`).** `fetch_metars` / `fetch_tafs` / `fetch_weather` return lists, in which a station whose request failed looks like one without reports. `fetch_weather_result` makes the same requests as `fetch_weather` and returns a `WeatherFetch(reports, metar_failed, taf_failed)` naming those stations (the SIGMET precedent is `fetch_isigmet_result`, below). METAR and TAF are apart because they are separate requests with different batches. Failed means the request failed after its retries (or a 4xx); a 204, an empty answer, and an id dropped for not being a 4-letter code are not failures.
 
 ### OgimetSource (Historical)
 ```python
@@ -135,6 +137,8 @@ Ogimet scrapes HTML from `display_metars2.php`. It automatically fixes TAF valid
 ### RouteWeatherService (`route_weather.py`)
 
 `model.find_airports_near_route(points, distance_nm=corridor_nm)` finds the airports in the corridor, then one `AvWxSource.fetch_weather` call fetches them all. Route points that are 4-letter alphabetic codes are always included (distance 0) even if the airport table doesn't place them. Airports with an `alt_ident` (renumbered in the AIP, METAR still issued under the old code — LERJ/LELO) are fetched under both codes and filed under the current ident. Results are `RouteAirportWeather` (`latest_metar`, `latest_taf`, `has_weather`) sorted by enroute distance; `result.collection` merges everything into one `WeatherCollection`. `fetch_airports_weather(icaos)` is the no-geometry variant.
+
+`result.metar_failed` / `result.taf_failed` name the airports whose request failed, from `fetch_weather_result` when the source has it. They are `None` (unknown), not empty, with a source offering only `fetch_weather` (or a stub not returning a `WeatherFetch`). An airport asked for under two codes is listed under its current ident if **either** request failed, even if the other brought reports: nothing says which code its reports are issued under. `fetch_airports_weather` returns a bare collection and doesn't carry this; use the source directly.
 
 ```python
 from euro_aip.briefing.weather import RouteWeatherService

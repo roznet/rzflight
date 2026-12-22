@@ -649,6 +649,83 @@ class TestFetchWeather:
         assert len(tafs) == 1
 
 
+class TestFetchWeatherResult:
+    """fetch_weather_result names the stations whose request failed (#42)."""
+
+    @staticmethod
+    def _session(fail, per_station=1):
+        """A fake AWC; ``fail(endpoint, ids)`` true makes the request time out."""
+        def get(url, params=None, timeout=None):
+            endpoint, ids = url.rsplit("/", 1)[1], params["ids"].split(",")
+            if fail(endpoint, ids):
+                raise Timeout("read timed out")
+            if endpoint == "taf":
+                return MockResponse("\n".join(
+                    f"TAF {i} 211100Z 2112/2218 24012KT 9999 FEW040" for i in ids))
+            return MockResponse("\n".join([
+                f"METAR {i} 21{n // 60:02d}{n % 60:02d}Z 27010KT 9999 SCT030 15/08 Q1020"
+                for i in ids for n in range(per_station)
+            ][:400]))
+
+        session = MagicMock()
+        session.headers = {}
+        session.get.side_effect = get
+        return session
+
+    @staticmethod
+    def _metar_icaos(fetch):
+        return {r.icao for r in fetch.reports if r.report_type == WeatherType.METAR}
+
+    def test_failed_batch_is_named_and_the_others_kept(self):
+        icaos = synthetic_icaos(120)  # METAR batches of 50, 50 and 20
+        session = self._session(lambda ep, ids: ep == "metar" and icaos[50] in ids)
+        fetch = AvWxSource(session=session, retry_backoff=0).fetch_weather_result(icaos)
+
+        assert fetch.metar_failed == icaos[50:100]
+        assert fetch.taf_failed == []
+        assert self._metar_icaos(fetch) == set(icaos[:50] + icaos[100:])
+        assert sum(r.report_type == WeatherType.TAF for r in fetch.reports) == 120
+
+    def test_failed_half_of_a_split_batch_marks_only_that_half(self):
+        icaos = synthetic_icaos(50)
+        session = self._session(
+            lambda ep, ids: ep == "metar" and len(ids) == 25 and icaos[25] in ids,
+            per_station=12,  # 600 reports: the first answer is cut
+        )
+        fetch = AvWxSource(session=session, retry_backoff=0).fetch_weather_result(icaos)
+
+        assert fetch.metar_failed == icaos[25:]
+        assert self._metar_icaos(fetch) == set(icaos[:25])
+
+    def test_taf_failure_kept_apart(self):
+        session = self._session(lambda ep, ids: ep == "taf")
+        fetch = AvWxSource(session=session, retry_backoff=0).fetch_weather_result(["EGLL", "LFPG"])
+
+        assert (fetch.metar_failed, fetch.taf_failed) == ([], ["EGLL", "LFPG"])
+        assert self._metar_icaos(fetch) == {"EGLL", "LFPG"}
+
+    def test_client_error_is_a_failure(self):
+        fetch = AvWxSource(session=make_session("", status_code=400)).fetch_weather_result(["EGLL"])
+        assert (fetch.metar_failed, fetch.taf_failed) == (["EGLL"], ["EGLL"])
+
+    @pytest.mark.parametrize("text,status", [
+        ("", 204),
+        ("", 200),
+        ("METAR EGLL 211250Z 27010KT 9999 SCT030 BKN045 15/08 Q1020", 200),
+    ])
+    def test_no_reports_is_not_a_failure(self, text, status):
+        session = make_session(text, status_code=status)
+        fetch = AvWxSource(session=session).fetch_weather_result(["EGLL", "LFPG", "OCK"])
+        assert (fetch.metar_failed, fetch.taf_failed) == ([], [])
+
+    def test_list_methods_unchanged_on_failure(self):
+        icaos = synthetic_icaos(60)
+        source = AvWxSource(session=self._session(lambda ep, ids: icaos[0] in ids), retry_backoff=0)
+        assert [r.icao for r in source.fetch_metars(icaos)] == icaos[50:]
+        assert source.fetch_tafs(icaos) == []
+        assert [r.icao for r in source.fetch_weather(icaos)] == icaos[50:]
+
+
 class TestErrorHandling:
     """Test graceful error handling."""
 

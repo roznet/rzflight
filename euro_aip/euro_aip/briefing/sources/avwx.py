@@ -3,11 +3,11 @@
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from euro_aip.briefing.weather.models import WeatherReport
+from euro_aip.briefing.weather.models import WeatherFetch, WeatherReport
 from euro_aip.briefing.weather.parser import WeatherParser
 from euro_aip.briefing.weather.sigmet import IsigmetFetch, SigmetReport
 
@@ -84,28 +84,38 @@ class AvWxSource:
             hours: Number of hours of history to fetch (default 3).
 
         Returns:
-            List of parsed WeatherReport objects (METARs/SPECIs).
+            List of parsed WeatherReport objects (METARs/SPECIs). Stations whose
+            request failed are left out; :meth:`fetch_weather_result` names them.
         """
-        reports = []
+        return self._metars(icaos, hours)[0]
+
+    def _metars(self, icaos: List[str], hours: float) -> Tuple[List[WeatherReport], List[str]]:
+        """The METARs, and the stations whose request failed."""
+        reports: List[WeatherReport] = []
+        failed: List[str] = []
         for batch in self._batches(icaos, self._metar_batch_size(hours)):
-            for line in self._metar_lines(batch, hours):
+            for line in self._metar_lines(batch, hours, failed):
                 report = WeatherParser.parse_metar(line, source="avwx")
                 if report:
                     reports.append(report)
-        return reports
+        return reports, failed
 
     def _metar_batch_size(self, hours: float) -> int:
         """Stations per METAR request expected to give ``METAR_TARGET_REPORTS``."""
         per_station = max(1.0, hours * self.METARS_PER_HOUR)
         return max(1, int(self.METAR_TARGET_REPORTS / per_station))
 
-    def _metar_lines(self, batch: List[str], hours: float) -> List[str]:
-        """The raw METARs of ``batch``, one per line, splitting it when cut."""
+    def _metar_lines(self, batch: List[str], hours: float, failed: List[str]) -> List[str]:
+        """The raw METARs of ``batch``, one per line, splitting it when cut.
+        Appends the stations of each request that failed to ``failed``."""
         raw = self._fetch_raw("metar", {
             "ids": ",".join(batch),
             "format": "raw",
             "hours": str(hours),
         })
+        if raw is None:
+            failed.extend(batch)
+            return []
         lines = [line.strip() for line in raw.splitlines() if line.strip()]
         if len(lines) < self.MAX_REPORTS:
             return lines
@@ -117,7 +127,10 @@ class AvWxSource:
             return lines
         logger.debug("AvWx METAR answer for %d stations was cut; splitting", len(batch))
         half = len(batch) // 2
-        return self._metar_lines(batch[:half], hours) + self._metar_lines(batch[half:], hours)
+        return (
+            self._metar_lines(batch[:half], hours, failed)
+            + self._metar_lines(batch[half:], hours, failed)
+        )
 
     def fetch_tafs(self, icaos: List[str]) -> List[WeatherReport]:
         """
@@ -127,14 +140,23 @@ class AvWxSource:
             icaos: List of ICAO airport codes.
 
         Returns:
-            List of parsed WeatherReport objects (TAFs).
+            List of parsed WeatherReport objects (TAFs). Stations whose request
+            failed are left out; :meth:`fetch_weather_result` names them.
         """
-        reports = []
+        return self._tafs(icaos)[0]
+
+    def _tafs(self, icaos: List[str]) -> Tuple[List[WeatherReport], List[str]]:
+        """The TAFs, and the stations whose request failed."""
+        reports: List[WeatherReport] = []
+        failed: List[str] = []
         for batch in self._batches(icaos, self.BATCH_SIZE):
             raw = self._fetch_raw("taf", {
                 "ids": ",".join(batch),
                 "format": "raw",
             })
+            if raw is None:
+                failed.extend(batch)
+                continue
             for block in self._split_taf_blocks(raw):
                 block = block.strip()
                 if not block:
@@ -142,11 +164,14 @@ class AvWxSource:
                 report = WeatherParser.parse_taf(block, source="avwx")
                 if report:
                     reports.append(report)
-        return reports
+        return reports, failed
 
     def fetch_weather(self, icaos: List[str], metar_hours: float = 3) -> List[WeatherReport]:
         """
         Fetch both METARs and TAFs for a list of airports.
+
+        The reports alone: a station whose request failed looks like one without
+        reports. Use :meth:`fetch_weather_result` to tell the two apart.
 
         Args:
             icaos: List of ICAO airport codes.
@@ -155,9 +180,21 @@ class AvWxSource:
         Returns:
             Combined list of WeatherReport objects.
         """
-        metars = self.fetch_metars(icaos, hours=metar_hours)
-        tafs = self.fetch_tafs(icaos)
-        return metars + tafs
+        return self.fetch_weather_result(icaos, metar_hours=metar_hours).reports
+
+    def fetch_weather_result(self, icaos: List[str], metar_hours: float = 3) -> WeatherFetch:
+        """:meth:`fetch_weather` (same arguments and requests), with the stations
+        whose METAR or TAF request failed after its retries.
+
+        Only a failed request counts: a station that answered with no report,
+        or an id dropped before the request because it isn't a 4-letter code,
+        is in neither list.
+        """
+        metars, metar_failed = self._metars(icaos, metar_hours)
+        tafs, taf_failed = self._tafs(icaos)
+        return WeatherFetch(
+            reports=metars + tafs, metar_failed=metar_failed, taf_failed=taf_failed,
+        )
 
     def fetch_isigmet(
         self,
@@ -331,8 +368,8 @@ class AvWxSource:
         timeout silently drops a whole batch of airports for that ingest cycle.
         Retries cover connection errors, read timeouts, and 5xx responses
         (4xx are returned as-is — retrying a client error won't help). Raises
-        the last exception if every attempt fails, so callers keep their
-        existing fail-open (return empty) behaviour. ``max_retries`` overrides
+        the last exception if every attempt fails; the public fetch methods
+        catch it and return what they have. ``max_retries`` overrides
         the instance's setting for this call.
         """
         retries = self._max_retries if max_retries is None else max(0, max_retries)
@@ -355,11 +392,11 @@ class AvWxSource:
                 time.sleep(self._retry_backoff * (attempt + 1))
         raise last_exc
 
-    def _fetch_raw(self, endpoint: str, params: dict) -> str:
+    def _fetch_raw(self, endpoint: str, params: dict) -> Optional[str]:
         """
         Make HTTP GET request and return raw text.
 
-        Handles 204 (no data) by returning empty string.
+        204 (no data) is an empty string; None means the request failed (logged).
         """
         url = f"{self.BASE_URL}/{endpoint}"
         try:
@@ -370,7 +407,7 @@ class AvWxSource:
             return response.text
         except Exception as e:
             logger.warning("AvWx fetch failed for %s: %s", endpoint, e)
-            return ""
+            return None
 
     def _get_json(self, endpoint: str, params: dict, max_retries: Optional[int] = None) -> Any:
         """HTTP GET returning parsed JSON; 204 (no data) is an empty list.
