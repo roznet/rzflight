@@ -399,3 +399,21 @@ class WeatherReport:
     def __repr__(self) -> str:
         cat = f" {self.flight_category.value}" if self.flight_category else ""
         return f"WeatherReport({self.report_type.value} {self.icao}{cat})"
+
+
+@dataclass
+class WeatherFetch:
+    """A METAR/TAF fetch with its outcome (``AvWxSource.fetch_weather_result``).
+
+    A station in neither failed list was answered for: no report from it means
+    it has none, not that the fetch failed.
+
+    Attributes:
+        reports: The reports fetched (what ``fetch_weather`` returns).
+        metar_failed: Stations whose METAR request failed, in request order.
+        taf_failed: Stations whose TAF request failed, in request order.
+    """
+
+    reports: List[WeatherReport] = field(default_factory=list)
+    metar_failed: List[str] = field(default_factory=list)
+    taf_failed: List[str] = field(default_factory=list)

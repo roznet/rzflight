@@ -9,7 +9,9 @@ from euro_aip.briefing.weather.route_weather import (
     RouteWeatherService,
 )
 from euro_aip.briefing.weather.collection import WeatherCollection
-from euro_aip.briefing.weather.models import WeatherReport, WeatherType, FlightCategory
+from euro_aip.briefing.weather.models import (
+    FlightCategory, WeatherFetch, WeatherReport, WeatherType,
+)
 
 
 def make_metar(icao, category=FlightCategory.VFR):
@@ -276,6 +278,47 @@ class TestRouteWeatherService:
 
         eglf = next(a for a in result.airports if a.icao == "EGLF")
         assert not eglf.has_weather
+
+
+class TestFailedAirports:
+    """RouteWeatherResult names the airports whose request failed (#42)."""
+
+    @staticmethod
+    def _fetch(source, alt_ident=None):
+        lerj = make_airport("LERJ")
+        lerj.alt_ident = alt_ident
+        nearby = [
+            {"airport": lerj, "segment_distance_nm": 0.0, "enroute_distance_nm": 0.0},
+            {"airport": make_airport("LEMD"), "segment_distance_nm": 0.0, "enroute_distance_nm": 130.0},
+        ]
+        return RouteWeatherService(source=source).fetch_route_weather(
+            ["LERJ", "LEMD"], corridor_nm=25, model=make_model(nearby),
+        )
+
+    @staticmethod
+    def _source(fetch):
+        source = MagicMock(spec=["fetch_weather_result"])
+        source.fetch_weather_result.return_value = fetch
+        return source
+
+    def test_failures_carried_and_reports_kept(self):
+        source = self._source(WeatherFetch([make_metar("LEMD")], metar_failed=["LERJ"], taf_failed=[]))
+        result = self._fetch(source)
+        assert (result.metar_failed, result.taf_failed) == (["LERJ"], [])
+        assert [a.icao for a in result.airports_with_weather] == ["LEMD"]
+        source.fetch_weather_result.assert_called_once_with(["LERJ", "LEMD"], metar_hours=3)
+
+    @pytest.mark.parametrize("failed", [["LELO"], ["LERJ"], ["LERJ", "LELO"]])
+    def test_previous_code_reported_under_current_ident(self, failed):
+        result = self._fetch(self._source(WeatherFetch(taf_failed=failed)), alt_ident="LELO")
+        assert (result.metar_failed, result.taf_failed) == ([], ["LERJ"])
+
+    def test_source_with_only_fetch_weather_is_unknown(self):
+        source = MagicMock(spec=["fetch_weather"])
+        source.fetch_weather.return_value = [make_metar("LEMD")]
+        result = self._fetch(source)
+        assert result.metar_failed is None and result.taf_failed is None
+        assert [a.icao for a in result.airports_with_weather] == ["LEMD"]
 
 
 class TestFetchAirportsWeather:
