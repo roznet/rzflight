@@ -20,8 +20,8 @@ class AvWxSource:
 
     METAR/TAF are returned as raw text and parsed via WeatherParser into
     WeatherReport objects; SIGMETs are fetched as JSON and parsed into
-    SigmetReport objects. Supports batching for large ICAO lists
-    (API limit ~400 per request).
+    SigmetReport objects. Large ICAO lists are fetched in several requests,
+    because the API silently cuts an answer at ``MAX_REPORTS`` reports.
 
     Example:
         source = AvWxSource()
@@ -31,7 +31,15 @@ class AvWxSource:
     """
 
     BASE_URL = "https://aviationweather.gov/api/data"
+    #: AWC cuts an answer at this many *reports* (not stations), with a normal
+    #: 200 and no marker (measured 2026-12-22, raw and json alike).
+    MAX_REPORTS = 400
+    #: Stations per TAF request: one TAF per station, so the cap is not exceeded.
     BATCH_SIZE = 400
+    #: Reports per METAR request to aim for: below the cap, to leave room for SPECIs.
+    METAR_TARGET_REPORTS = 300
+    #: Typical METARs per station and hour (most European stations: half-hourly).
+    METARS_PER_HOUR = 2
     DEFAULT_TIMEOUT = 15
     DEFAULT_MAX_RETRIES = 2
     DEFAULT_RETRY_BACKOFF = 0.5
@@ -65,28 +73,51 @@ class AvWxSource:
         """
         Fetch METARs for a list of airports.
 
+        The stations per request depend on ``hours`` (50 at 3 h), to stay under
+        AWC's cap of ``MAX_REPORTS`` reports per answer. An answer that reaches
+        the cap anyway is treated as cut: it is dropped and each half of the
+        batch fetched again. A single station that reaches it cannot be split;
+        its answer is kept and a warning logged.
+
         Args:
-            icaos: List of ICAO airport codes.
+            icaos: List of ICAO airport codes. Repeated codes are fetched once.
             hours: Number of hours of history to fetch (default 3).
 
         Returns:
             List of parsed WeatherReport objects (METARs/SPECIs).
         """
         reports = []
-        for batch in self._batches(icaos):
-            raw = self._fetch_raw("metar", {
-                "ids": ",".join(batch),
-                "format": "raw",
-                "hours": str(hours),
-            })
-            for line in raw.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
+        for batch in self._batches(icaos, self._metar_batch_size(hours)):
+            for line in self._metar_lines(batch, hours):
                 report = WeatherParser.parse_metar(line, source="avwx")
                 if report:
                     reports.append(report)
         return reports
+
+    def _metar_batch_size(self, hours: float) -> int:
+        """Stations per METAR request expected to give ``METAR_TARGET_REPORTS``."""
+        per_station = max(1.0, hours * self.METARS_PER_HOUR)
+        return max(1, int(self.METAR_TARGET_REPORTS / per_station))
+
+    def _metar_lines(self, batch: List[str], hours: float) -> List[str]:
+        """The raw METARs of ``batch``, one per line, splitting it when cut."""
+        raw = self._fetch_raw("metar", {
+            "ids": ",".join(batch),
+            "format": "raw",
+            "hours": str(hours),
+        })
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        if len(lines) < self.MAX_REPORTS:
+            return lines
+        if len(batch) == 1:
+            logger.warning(
+                "AvWx METAR answer for %s reached the %d-report cap (hours=%s): "
+                "some reports are probably missing", batch[0], self.MAX_REPORTS, hours,
+            )
+            return lines
+        logger.debug("AvWx METAR answer for %d stations was cut; splitting", len(batch))
+        half = len(batch) // 2
+        return self._metar_lines(batch[:half], hours) + self._metar_lines(batch[half:], hours)
 
     def fetch_tafs(self, icaos: List[str]) -> List[WeatherReport]:
         """
@@ -99,7 +130,7 @@ class AvWxSource:
             List of parsed WeatherReport objects (TAFs).
         """
         reports = []
-        for batch in self._batches(icaos):
+        for batch in self._batches(icaos, self.BATCH_SIZE):
             raw = self._fetch_raw("taf", {
                 "ids": ",".join(batch),
                 "format": "raw",
@@ -296,7 +327,7 @@ class AvWxSource:
         """GET ``url`` with retries on transient failures.
 
         aviationweather.gov intermittently read-times-out; because METAR/TAF
-        are fetched in batches of up to ``BATCH_SIZE``, a single un-retried
+        are fetched in batches of many stations, a single un-retried
         timeout silently drops a whole batch of airports for that ingest cycle.
         Retries cover connection errors, read timeouts, and 5xx responses
         (4xx are returned as-is — retrying a client error won't help). Raises
@@ -351,8 +382,9 @@ class AvWxSource:
         response.raise_for_status()
         return response.json()
 
-    def _batches(self, icaos: List[str]):
-        """Yield batches of valid ICAOs respecting the API batch size limit.
+    def _batches(self, icaos: List[str], size: int):
+        """Yield batches of at most ``size`` valid ICAOs, each code once (a code
+        repeated in two batches would have its reports returned twice).
 
         Drops anything that isn't a 4-letter ICAO code. The API returns HTTP 400
         for the whole request if a single id is malformed (e.g. a lat/lon route
@@ -368,8 +400,9 @@ class AvWxSource:
                 cleaned.append(token)
             else:
                 logger.debug("AvWx skipping non-ICAO id: %r", token)
-        for i in range(0, len(cleaned), self.BATCH_SIZE):
-            yield cleaned[i:i + self.BATCH_SIZE]
+        cleaned = list(dict.fromkeys(cleaned))
+        for i in range(0, len(cleaned), size):
+            yield cleaned[i:i + size]
 
     @staticmethod
     def _split_taf_blocks(raw_text: str) -> List[str]:
