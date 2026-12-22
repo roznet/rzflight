@@ -25,6 +25,7 @@ from euro_aip.briefing.weather.models import (
     FlightCategory,
     WindComponents,
     WeatherType,
+    WeatherFetch,
 )
 from euro_aip.briefing.weather.parser import WeatherParser
 from euro_aip.briefing.weather.analysis import (
@@ -50,6 +51,7 @@ __all__ = [
     'FlightCategory',
     'WindComponents',
     'WeatherType',
+    'WeatherFetch',
     'WeatherParser',
     'WeatherAnalyzer',
     'METRIC_VFR_VISIBILITY_M',
