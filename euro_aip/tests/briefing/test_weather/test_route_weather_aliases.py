@@ -3,8 +3,12 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from euro_aip.briefing.weather.models import FlightCategory, WeatherReport, WeatherType
+from euro_aip.briefing.weather.models import (
+    FlightCategory, WeatherFetch, WeatherReport, WeatherType,
+)
 from euro_aip.briefing.weather.route_weather import RouteWeatherService
+from euro_aip.models.airport import Airport
+from euro_aip.models.euro_aip_model import EuroAipModel
 
 
 def _metar(icao):
@@ -56,3 +60,45 @@ def test_airport_without_alias_requests_only_its_code():
     _, requested = _fetch(["EGTK"], [oxford], [])
 
     assert requested == ["EGTK"]
+
+
+# --- fetch_airports_weather_result: an exact list, not a route ---
+
+
+def _model(*airports):
+    model = EuroAipModel()
+    for ident, alt_ident in airports:
+        model.add_airport(Airport(ident=ident, alt_ident=alt_ident, name=f"{ident} Field"))
+    return model
+
+
+def test_exact_list_asks_for_nothing_in_between():
+    model = _model(("EGLL", None), ("LFPG", None), ("LFAT", None))
+    source = MagicMock()
+    source.fetch_weather_result.return_value = WeatherFetch(
+        reports=[_metar("LFPG")], metar_failed=["EGLL"], taf_failed=[],
+    )
+
+    result = RouteWeatherService(source=source).fetch_airports_weather_result(
+        ["LFPG", "EGLL", "ZZZZ", "CAL"], model, metar_hours=2,
+    )
+
+    source.fetch_weather_result.assert_called_once_with(["LFPG", "EGLL", "ZZZZ"], metar_hours=2)
+    assert [a.icao for a in result.airports] == ["LFPG", "EGLL", "ZZZZ"]
+    assert [a.icao for a in result.airports_with_weather] == ["LFPG"]
+    assert (result.metar_failed, result.taf_failed) == (["EGLL"], [])
+
+
+def test_exact_list_files_a_previous_code_under_the_current_one():
+    model = _model(("LERJ", "LELO"))
+    source = MagicMock()
+    source.fetch_weather_result.return_value = WeatherFetch(
+        reports=[_metar("LELO")], metar_failed=["LELO"], taf_failed=[],
+    )
+
+    for icaos in (["LERJ"], ["LELO"], ["LELO", "LERJ"]):
+        result = RouteWeatherService(source=source).fetch_airports_weather_result(icaos, model)
+        assert source.fetch_weather_result.call_args.args[0] == ["LERJ", "LELO"]
+        [airport] = result.airports
+        assert airport.icao == "LERJ" and airport.has_weather
+        assert result.metar_failed == ["LERJ"]

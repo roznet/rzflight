@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence, TYPE_CHECKING, Union
+from typing import List, Optional, Sequence, Tuple, TYPE_CHECKING, Union
 
 from euro_aip.briefing.weather.collection import WeatherCollection
 from euro_aip.briefing.weather.models import WeatherFetch, WeatherReport, WeatherType
@@ -211,10 +211,39 @@ class RouteWeatherService:
                     distance_from_route_nm=0.0,
                     enroute_distance_nm=None,
                 )
+
+        # 3-4. Fetch weather for all airports, and file it under them
+        metar_failed, taf_failed = self._fetch_into(airport_infos, aliases, metar_hours)
+
+        # 5. Sort by enroute distance (None values at end)
+        airports_sorted = sorted(
+            airport_infos.values(),
+            key=lambda a: a.enroute_distance_nm if a.enroute_distance_nm is not None else float("inf"),
+        )
+
+        return RouteWeatherResult(
+            route_icaos=route_names,
+            corridor_nm=corridor_nm,
+            airports=airports_sorted,
+            metar_failed=metar_failed,
+            taf_failed=taf_failed,
+        )
+
+    def _fetch_into(
+        self,
+        airport_infos: dict[str, RouteAirportWeather],
+        aliases: dict[str, str],
+        metar_hours: float,
+    ) -> Tuple[Optional[List[str]], Optional[List[str]]]:
+        """Fetch the reports of ``airport_infos`` (by current code) and add them.
+
+        ``aliases`` maps previous codes to current ones: they are requested too,
+        and their reports filed under the current code. Returns the airports whose
+        METAR / TAF request failed (None: the source does not say).
+        """
         # A code that is some airport's own ident is never treated as an alias
         aliases = {alt: icao for alt, icao in aliases.items() if alt not in airport_infos}
 
-        # 3. Fetch weather for all airports
         all_icaos = list(airport_infos.keys()) + list(aliases.keys())
         source = self._get_source()
         metar_failed = taf_failed = None
@@ -232,7 +261,7 @@ class RouteWeatherService:
             # its outcome is unknown.
             reports = source.fetch_weather(all_icaos, metar_hours=metar_hours)
 
-        # 4. Distribute reports to airports by ICAO
+        # Distribute reports to airports by ICAO
         for report in reports:
             icao = report.icao.upper()
             icao = aliases.get(icao, icao)
@@ -241,16 +270,54 @@ class RouteWeatherService:
                 existing.append(report)
                 airport_infos[icao].reports = WeatherCollection(existing)
 
-        # 5. Sort by enroute distance (None values at end)
-        airports_sorted = sorted(
-            airport_infos.values(),
-            key=lambda a: a.enroute_distance_nm if a.enroute_distance_nm is not None else float("inf"),
-        )
+        return metar_failed, taf_failed
 
+    def fetch_airports_weather_result(
+        self,
+        icaos: Sequence[str],
+        model: 'EuroAipModel',
+        metar_hours: float = 3,
+    ) -> RouteWeatherResult:
+        """
+        Fetch weather for exactly these airports, whatever lies between them.
+
+        For a list that is not a route: :meth:`fetch_route_weather` would also
+        fetch every airport near the lines from each one to the next. Previous
+        codes and failed requests are handled as there.
+
+        Args:
+            icaos: Airport codes, in any order; anything but a 4-letter code is
+                skipped. An airport is listed once, under its current code.
+            model: EuroAipModel, used only to match previous codes to current ones.
+            metar_hours: Hours of METAR history to fetch.
+
+        Returns:
+            RouteWeatherResult with the airports in the order given, no distances
+            and ``corridor_nm`` 0.
+        """
+        airport_infos: dict[str, RouteAirportWeather] = {}
+        aliases: dict[str, str] = {}
+        for code in icaos:
+            code = code.upper().strip()
+            if not (len(code) == 4 and code.isalpha()):
+                continue
+            airport = model.find_airport_by_code(code)
+            icao = airport.ident if airport is not None else code
+            airport_infos.setdefault(icao, RouteAirportWeather(
+                icao=icao,
+                name=getattr(airport, "name", None),
+                distance_from_route_nm=0.0,
+                enroute_distance_nm=None,
+            ))
+            alt_ident = getattr(airport, "alt_ident", None)
+            if isinstance(alt_ident, str) and alt_ident and alt_ident != icao:
+                aliases[alt_ident.upper()] = icao
+
+        metar_failed, taf_failed = self._fetch_into(airport_infos, aliases, metar_hours)
         return RouteWeatherResult(
-            route_icaos=route_names,
-            corridor_nm=corridor_nm,
-            airports=airports_sorted,
+            route_icaos=list(icaos),
+            corridor_nm=0,
+            airports=list(airport_infos.values()),
             metar_failed=metar_failed,
             taf_failed=taf_failed,
         )
