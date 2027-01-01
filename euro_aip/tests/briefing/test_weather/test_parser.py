@@ -508,3 +508,29 @@ class TestTafValidityAcrossMonths:
         assert report is not None
         assert report.validity_start == datetime(2026, 7, 30, 12, 0, tzinfo=timezone.utc)
         assert report.validity_end == datetime(2026, 8, 1, 0, 0, tzinfo=timezone.utc)
+
+
+class TestTafAmendmentRemarks:
+    """Military amendment remarks are not a visibility."""
+
+    BODY = (
+        "TAF AMD EGVA 161700Z 1617/1719 32010G20KT 9999 BKN030 QNH3005INS "
+        "BECMG 1711/1712 01010G20KT 9999 SCT100 QNH3020INS TX15/1617Z TN05/1703Z"
+    )
+    REF = datetime(2026, 10, 16, 17, 5, tzinfo=timezone.utc)
+
+    @pytest.mark.parametrize("remark", [
+        "LAST NO AMDS AFT 1617 NEXT 1705",
+        "LAST NO AMDS AFT 1617 NXT 1705",
+        "NO AMDS AFT 1617",
+        "NEXT 1705",
+        "LIMITED METWATCH 1617 TIL 1705",
+    ])
+    def test_remark_does_not_set_the_visibility(self, remark):
+        raw = f"{self.BODY} {remark}"
+        report = WeatherParser.parse_taf(raw, reference=self.REF)
+
+        plain = WeatherParser.parse_taf(self.BODY, reference=self.REF)
+        assert report.trends[-1].visibility_meters == plain.trends[-1].visibility_meters
+        assert report.trends[-1].visibility_meters >= 9999
+        assert report.raw_text == raw

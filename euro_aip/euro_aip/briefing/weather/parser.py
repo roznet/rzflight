@@ -30,6 +30,16 @@ _MINIMUM_VIS_RE = re.compile(r"^(\d{4})(N|NE|E|SE|S|SW|W|NW)?$")
 # Where a METAR's observed body ends: its trend forecast or its remarks.
 _METAR_BODY_END_RE = re.compile(r"^(?:TEMPO|BECMG|NOSIG|RMK|PROB\d{2})$")
 
+# Amendment remarks of military TAFs ("LAST NO AMDS AFT 1617 NEXT 1705",
+# "LIMITED METWATCH 1106 TIL 1112"). Their day-hour groups look like a
+# visibility in metres, and metar_taf_parser gives them to the last group.
+_TAF_AMENDMENT_REMARK_RE = re.compile(
+    r"\b(?:(?:LAST\s+)?NO\s+AMDS\s+AFT\s+\d{4}(?:\s+(?:NEXT|NXT)\s+\d{4})?"
+    r"|(?:LAST\s+)?(?:NEXT|NXT)\s+\d{4}"
+    r"|LIMITED\s+METWATCH\s+\d{4}\s+TIL\s+\d{4})\b",
+    re.IGNORECASE,
+)
+
 
 def _candidate_months(reference: datetime) -> Iterator[Tuple[int, int]]:
     """Yield (year, month) for the month before, of, and after `reference`."""
@@ -226,6 +236,8 @@ class WeatherParser:
         upper = text.upper()
         if " NIL" in upper or " CNL" in upper:
             return None
+
+        text = _TAF_AMENDMENT_REMARK_RE.sub("", text).rstrip()
 
         try:
             parsed = TAFParser().parse(text)
