@@ -17,13 +17,13 @@ public API.
 
 ## Python
 
-- Use **`euro_aip/venv/`**, not the repo-root `venv/` (which lacks the dependencies):
+- The venv is **`euro_aip/venv/`**:
   `cd euro_aip && ./venv/bin/pytest tests/<path> -q`
 - Tests never hit the network; mock HTTP.
 
 ## Swift
 
-`swift build` / `swift test` from the repo root. Needs macOS (CoreLocation, MapKit,
+`swift build` / `swift test` from the repo root (on the owner's Mac through the queue: `jobq run -- swift test`). Needs macOS (CoreLocation, MapKit,
 UIKit), so not buildable in a Linux/cloud sandbox. If you can't build, say "written, not
 compiled" and re-read touched Swift files for type/optional mistakes.
 
