@@ -20,7 +20,7 @@ default branch at `<repo>/main/`.
 `flyfun-apps/main/` pins `euro-aip>=…` in `requirements.txt`.
 
 - **Producer of `airports.db`.** `tools/aipexport.py` fetches AIP sources (France /
-  UK / Norway web, autorouter) through `euro_aip` and writes them with
+  UK / Norway web, Germany AIXM) through `euro_aip` and writes them with
   `DatabaseStorage`. `storage.airac_date` is set before `save_model()`, so the
   `*_changes` tables and `airac_updates` carry the AIRAC cycle.
   `tools/data_update.py` orchestrates a run per AIRAC cycle and rebuilds the derived
