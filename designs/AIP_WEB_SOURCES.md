@@ -348,6 +348,45 @@ EG-AD-2\.(EG[A-Z]{2})-en-GB\.html
 
 ---
 
+## Germany AIXM Source
+
+`GermanyAIXMSource` (`sources/germany_aixm.py`), parser `GermanyAIXMParser` (`parsers/aixm_germany.py`),
+source name `germany_aixm`. Not an eAIP: it reads the AIXM 5.1 data sets of DFS, https://aip.dfs.de/datasets/.
+
+**Why not the online AIP.** `aip.dfs.de/basicAIP` shows each page as an image, and the DFS terms of use forbid
+automated access to it, with an exception for the AIXM downloads. Don't add a scraper or OCR for it.
+
+**Licence.** `AirportHeliport` and `AirportGroundService` are CC BY-NC 4.0 (data of the airport operators), `Service`
+is CC BY 4.0. A consumer must credit DFS and must not use the first two commercially.
+
+**Access.** `GET https://aip.dfs.de/datasets/rest/` lists the files of each amendment, `GET .../rest/9999/<filename>`
+downloads one. Amendment 9999 is the snapshot: everything in force. The others (0, 1, 2) hold only the changes of a
+cycle. Past editions aren't available, so another `airac_date` only logs a warning. Files have the edition's date in
+their name and are cached for good; the list is fetched on each run.
+
+**Coverage.** About 450 airports (`type` AD with an ICAO code), against some 60 with an AD 2 entry: small VFR fields
+are included. Heliports and landing sites are left out. Not in AIXM: hotels, restaurants, transport and the rest of
+AD 2.5, and most military airfields. Procedures and runways have data sets of their own, not read yet.
+
+**Fields.** Each service type maps to one AD 2 field, given by `std_field_id`, no fuzzy matching. In ground services,
+WARNING notes qualify the hours (AD 2.3) and DESCRIPTION notes describe the facility (AD 2.4).
+
+**Existing rows.** `DatabaseStorage` matches entries on section and raw label. The source updates every entry that has
+the same `std_field_id`, whatever its label or section, so it replaces the rows of another source and records the
+change, instead of adding a second row. Fields AIXM doesn't have are left as they are.
+
+**Existing airports.** A model without German airports gets all of them. Otherwise only the ones it has are updated:
+OurAirports stores some gliding sites under its own code (`DE-0003`), and they would appear twice.
+
+**Hours.** Timesheets are written back as AIP text (UTC, summer value in parentheses). What DFS does that AIXM
+doesn't tell you:
+
+- A `00:00`–`00:00` sheet is a placeholder for a note such as "PPR". It is not H24, which is `00:00`–`24:00`.
+- An end with both a time and sunset is always the earlier of the two. `LATEST` is how DFS codes "1800 MAX SS+030".
+- "No specific working hour" is a filler on every service without hours.
+
+---
+
 ## Reusable Patterns for New Countries
 
 ### Pattern 1: Simple Link Pattern Matching (France-style)

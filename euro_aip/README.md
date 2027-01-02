@@ -183,7 +183,8 @@ GET /api/airports/route-search?airports=LFPO,LFOB,LFST&distance_nm=50
 
 ## 4. Data Sources
 - **WorldAirports**: Comprehensive airport database from OurAirports
-- **Autorouter**: European AIP data and procedures
+- **Autorouter**: European AIP data and procedures, for personal use (their terms don't allow feeding a public site)
+- **Germany AIXM**: German AIP data from the open DFS data sets (credit DFS; airport data is CC BY-NC)
 - **France and UK AIP**: Direct parsing of official published AIP data from France and the UK
 - **Border Crossing Data**: Specialized border crossing point information
 - **Custom Parsers**: For different European aviation authorities
